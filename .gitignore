@@ -1,0 +1,33 @@
+# Rust build output
+/target/
+**/*.rs.bk
+*.pdb
+
+# Profiling / coverage
+*.profraw
+*.profdata
+/lcov.info
+/coverage/
+flamegraph.svg
+perf.data*
+
+# Environment and secrets
+.env
+.env.*
+
+# Local AI-assistant settings
+.claude/settings.local.json
+
+# Editors and IDEs
+.vscode/
+.idea/
+.vs/
+*.iml
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
