@@ -16,7 +16,7 @@ A fast, native desktop configurator for QMK keyboards that speak the VIA protoco
 
 ## Install
 
-Download the latest `KeyLab-*-windows-x64.zip` from the [Releases](https://github.com/MangoDevx/KeyLab/releases) page, unzip it and run `KeyLab.exe`.
+Download `KeyLab.exe` from the [Releases](https://github.com/MangoDevx/KeyLab/releases) page and run it. You can also download the zip, which contains the license files too.
 
 The executable isn't code-signed yet, so Windows SmartScreen may warn the first time you run it. Choose **More info → Run anyway**.
 
