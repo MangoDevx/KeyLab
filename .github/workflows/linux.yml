@@ -1,0 +1,145 @@
+name: Linux release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build, e.g. v0.1.0"
+        required: true
+      publish:
+        description: "Upload the build to the release and update its notes"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build and run
+    runs-on: ubuntu-22.04 # Oldest supported glibc, so the binary runs on more distros.
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      # Packaging files come from the workflow's own commit, so older tags can be rebuilt.
+      - name: Check out packaging files
+        uses: actions/checkout@v4
+        with:
+          path: ci
+          sparse-checkout: packaging
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libudev-dev libssl-dev libzstd-dev \
+            libfontconfig-dev libfreetype-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev
+
+      - name: Install Rust
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Install a virtual display and software GPU
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth imagemagick mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri
+
+      - name: Run KeyLab
+        run: |
+          xvfb-run -a -s "-screen 0 1600x1000x24" bash -euo pipefail -c '
+            RUST_LOG=info ./target/release/keylab > run.log 2>&1 &
+            pid=$!
+            sleep 20
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::KeyLab exited during startup"
+              cat run.log
+              exit 1
+            fi
+            import -window root screenshot.png
+            awk "{print \$6}" "/proc/$pid/maps" | grep "\.so" | sort -u > loaded-libs.txt
+            kill "$pid"
+          '
+          cat run.log
+          # Which packages provide the libraries KeyLab loaded, including dlopen()ed ones.
+          while read -r lib; do
+            dpkg -S "*/$(basename "$lib")" 2>/dev/null | head -1 | cut -d: -f1
+          done < loaded-libs.txt | sort -u > runtime-packages.txt
+          echo "### Runtime packages" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/- /' runtime-packages.txt >> "$GITHUB_STEP_SUMMARY"
+          echo "### Linked libraries"; ldd target/release/keylab
+          echo "### Loaded libraries"; cat loaded-libs.txt
+
+      - name: Package
+        run: |
+          name="KeyLab-${TAG}-linux-x64"
+          mkdir -p "dist/$name"
+          cp target/release/keylab ci/packaging/linux/70-keylab.rules LICENSE assets/icons/LICENSE-LUCIDE "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-build
+          path: |
+            dist/${{ env.ARCHIVE }}
+            screenshot.png
+            run.log
+            loaded-libs.txt
+            runtime-packages.txt
+
+  publish:
+    name: Publish to release
+    needs: build
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: packaging
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-build
+
+      - name: Create the release if it doesn't exist
+        run: gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "KeyLab $TAG" --notes ""
+
+      - name: Upload the archive and checksums
+        run: |
+          archive="KeyLab-${TAG}-linux-x64.tar.gz"
+          cp "dist/$archive" .
+          # Keep the other platforms' lines in SHA256SUMS.txt and replace the Linux one.
+          gh release download "$TAG" --pattern SHA256SUMS.txt --dir old 2>/dev/null || true
+          { grep -v 'linux' old/SHA256SUMS.txt 2>/dev/null || true; sha256sum "$archive"; } > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" "$archive" SHA256SUMS.txt --clobber
+
+      - name: Add Linux instructions to the release notes
+        run: |
+          gh release view "$TAG" --json body -q .body > body.md
+          # Drop any earlier copy of the Linux section, then append the current one.
+          awk '/<!-- keylab-linux:start -->/{skip=1} !skip{print} /<!-- keylab-linux:end -->/{skip=0}' body.md > notes.md
+          printf '\n' >> notes.md
+          sed "s/{{TAG}}/$TAG/g" packaging/linux/RELEASE_NOTES.md >> notes.md
+          gh release edit "$TAG" --notes-file notes.md
