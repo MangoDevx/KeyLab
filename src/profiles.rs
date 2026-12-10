@@ -1,6 +1,7 @@
 //! Saved profiles (a snapshot of everything configurable on one keyboard) and app
 //! preferences, stored as JSON in the user's config directory.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -52,6 +53,13 @@ pub struct Prefs {
     /// Jump to the next key after assigning a keycode.
     pub auto_advance: bool,
     pub apply_sections: Sections,
+    /// The profile last selected for each keyboard, keyed by [`keyboard_key`].
+    pub active_profiles: BTreeMap<String, String>,
+}
+
+/// Identifies a keyboard model in [`Prefs::active_profiles`].
+pub fn keyboard_key(vendor_id: u16, product_id: u16) -> String {
+    format!("{vendor_id:04x}{product_id:04x}")
 }
 
 impl Prefs {
@@ -76,14 +84,14 @@ impl Prefs {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncoderEntry {
     pub id: u8,
     pub clockwise: bool,
     pub code: u16,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MenuValue {
     pub token: String,
     pub channel: u8,
@@ -91,7 +99,7 @@ pub struct MenuValue {
     pub value: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeychronSettings {
     /// `(algorithm, milliseconds)`
@@ -129,6 +137,18 @@ pub struct Profile {
     pub lighting: Vec<MenuValue>,
     #[serde(default)]
     pub keychron: Option<KeychronSettings>,
+}
+
+impl Profile {
+    /// Whether two profiles hold the same settings, ignoring their names and save times.
+    pub fn same_settings(&self, other: &Profile) -> bool {
+        self.layout_choices == other.layout_choices
+            && self.keymap == other.keymap
+            && self.encoders == other.encoders
+            && self.macros == other.macros
+            && self.lighting == other.lighting
+            && self.keychron == other.keychron
+    }
 }
 
 pub fn now() -> u64 {

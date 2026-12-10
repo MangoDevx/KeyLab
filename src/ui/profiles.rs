@@ -8,6 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 #[allow(unused_imports)]
 use gpui_kit::component::{Disableable as _, StyledExt as _};
@@ -17,7 +18,7 @@ use gpui_kit::*;
 use qmk_via_api::api::KeyboardValue;
 use qmk_via_api::{KeyboardApi, MatrixInfo};
 
-use super::{KeyEdit, KeyLab, Selection, style};
+use super::{KeyEdit, KeyLab, Selection, Tab, style};
 use crate::profiles::{self, EncoderEntry, KeychronSettings, MenuValue, Profile, Sections};
 use crate::via::menu::{Command, ControlKind};
 use crate::via::{device, keychron, macros};
@@ -106,6 +107,11 @@ impl KeyLab {
             self.macros_unsaved = true;
             self.macro_dirty = false;
         }
+        self.snapshot(name)
+    }
+
+    /// The keyboard's current state as a profile, without touching the macro editor.
+    fn snapshot(&self, name: String) -> Option<Profile> {
         let conn = self.conn.as_ref()?;
         let encoders = conn
             .encoders
@@ -157,6 +163,89 @@ impl KeyLab {
         })
     }
 
+    /// The saved profile picked in the title bar switcher, if it still exists.
+    pub fn active_profile(&self) -> Option<&Profile> {
+        let name = self.active_profile.as_deref()?;
+        self.profiles
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether the keyboard has drifted from the active profile since it was applied or saved.
+    pub fn active_profile_dirty(&self) -> bool {
+        let Some(active) = self.active_profile() else {
+            return false;
+        };
+        self.macro_dirty
+            || !self
+                .snapshot(String::new())
+                .is_some_and(|now| now.same_settings(active))
+    }
+
+    /// Marks `name` as the active profile and remembers it for this keyboard.
+    fn set_active_profile(&mut self, name: Option<String>) {
+        let Some(conn) = &self.conn else { return };
+        let key = profiles::keyboard_key(conn.def.vendor_id, conn.def.product_id);
+        let changed = match &name {
+            Some(n) => self.prefs.active_profiles.insert(key, n.clone()).as_ref() != Some(n),
+            None => self.prefs.active_profiles.remove(&key).is_some(),
+        };
+        self.active_profile = name;
+        if changed {
+            self.prefs.save();
+        }
+    }
+
+    /// Picks the active profile after the keyboard is (re)loaded: the one last selected, or
+    /// else a saved profile that matches what is on the keyboard.
+    pub fn pick_active_profile(&mut self) {
+        let Some(conn) = &self.conn else { return };
+        let key = profiles::keyboard_key(conn.def.vendor_id, conn.def.product_id);
+        let remembered = self
+            .prefs
+            .active_profiles
+            .get(&key)
+            .filter(|n| self.profiles.iter().any(|p| p.name.eq_ignore_ascii_case(n)))
+            .cloned();
+        let matching = || {
+            let now = self.snapshot(String::new())?;
+            self.profiles
+                .iter()
+                .find(|p| p.same_settings(&now))
+                .map(|p| p.name.clone())
+        };
+        let name = remembered.or_else(matching);
+        self.set_active_profile(name);
+    }
+
+    /// Switches to a saved profile: writes all of it to the keyboard.
+    pub fn switch_profile(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = self
+            .profiles
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .cloned()
+        else {
+            return;
+        };
+        self.apply_profile_sections(profile, Sections::default(), window, cx);
+    }
+
+    /// Puts the keyboard back to the active profile, discarding changes made since.
+    pub fn revert_active_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = self.active_profile().cloned() else {
+            return;
+        };
+        self.apply_profile_sections(profile, Sections::default(), window, cx);
+    }
+
+    /// Saves the keyboard's current state over the active profile.
+    pub fn save_active_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = self.active_profile().map(|p| p.name.clone()) {
+            self.write_profile(name, window, cx);
+        }
+    }
+
     fn write_profile(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let existed = self
             .profiles
@@ -168,6 +257,8 @@ impl KeyLab {
         match profiles::save(&profile) {
             Ok(()) => {
                 self.refresh_profiles();
+                // The keyboard now matches this profile exactly.
+                self.set_active_profile(Some(name.clone()));
                 let verb = if existed { "Updated" } else { "Saved" };
                 self.toast(format!("{verb} profile “{name}”"), window, cx);
             }
@@ -197,6 +288,9 @@ impl KeyLab {
         match profiles::delete(&profile) {
             Ok(()) => {
                 self.refresh_profiles();
+                if self.active_profile().is_none() {
+                    self.set_active_profile(None);
+                }
                 self.toast(format!("Deleted profile “{}”", profile.name), window, cx);
             }
             Err(e) => self.error(format!("{e:#}"), window, cx),
@@ -384,12 +478,24 @@ impl KeyLab {
         Ok((job, edits))
     }
 
-    /// Writes a saved profile to the keyboard, then reads everything back.
+    /// Writes the ticked parts of a saved profile to the keyboard.
     fn apply_profile(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
+        let sections = self.prefs.apply_sections;
+        self.apply_profile_sections(profile, sections, window, cx);
+    }
+
+    /// Writes `sections` of a saved profile to the keyboard, makes it the active profile,
+    /// then reads everything back.
+    fn apply_profile_sections(
+        &mut self,
+        profile: Profile,
+        sections: Sections,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.applying_profile {
             return;
         }
-        let sections = self.prefs.apply_sections;
         if !sections.any() {
             self.error("Tick at least one part of the profile to apply", window, cx);
             return;
@@ -407,6 +513,7 @@ impl KeyLab {
         let Some(conn) = &self.conn else { return };
         let (device, def, source) = (conn.device.clone(), conn.def.clone(), conn.source);
         self.stop_recording(window, cx);
+        self.set_active_profile(Some(profile.name.clone()));
         self.applying_profile = true;
         self.status = format!("Applying profile “{}”…", profile.name).into();
         cx.notify();
@@ -664,5 +771,112 @@ impl KeyLab {
             .child(list);
 
         v_flex().gap_5().child(save_card).child(list_card)
+    }
+
+    /// Title bar pill that shows the active profile and switches to another in one click,
+    /// with Save and Revert buttons once the keyboard drifts from it.
+    pub fn render_profile_switcher(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        self.conn.as_ref()?;
+        let theme = cx.theme().clone();
+        let busy = self.applying_profile;
+        let dirty = !busy && self.active_profile_dirty();
+        let active = self.active_profile().map(|p| p.name.clone());
+        let names: Vec<String> = self.profiles.iter().map(|p| p.name.clone()).collect();
+        let (label, muted) = match (&active, busy) {
+            (_, true) => ("Applying…".to_string(), true),
+            (Some(name), _) => (name.clone(), false),
+            (None, _) if names.is_empty() => ("No profiles".to_string(), true),
+            (None, _) => ("No profile".to_string(), true),
+        };
+        let this = cx.entity().downgrade();
+
+        let pill = Button::new("profile-switcher")
+            .outline()
+            .dropdown_caret(true)
+            .disabled(busy)
+            .tooltip(if dirty {
+                "Switch profile · this profile has unsaved changes"
+            } else {
+                "Switch profile"
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .min_w_0()
+                    .child(
+                        Icon::new(IconName::Layers)
+                            .size_4()
+                            .text_color(theme.primary),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(180.))
+                            .truncate()
+                            .text_sm()
+                            .font_semibold()
+                            .when(muted, |el| el.text_color(theme.muted_foreground))
+                            .child(label),
+                    )
+                    .when(dirty, |el| el.child(style::dot(theme.warning))),
+            )
+            .dropdown_menu(move |mut menu, _, _| {
+                if names.is_empty() {
+                    menu = menu.label("No saved profiles yet");
+                }
+                for name in &names {
+                    let checked = active
+                        .as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case(name));
+                    let (this, target) = (this.clone(), name.clone());
+                    menu = menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(
+                        move |_, window, cx| {
+                            let _ = this
+                                .update(cx, |this, cx| this.switch_profile(&target, window, cx));
+                        },
+                    ));
+                }
+                let this = this.clone();
+                menu.separator().item(
+                    PopupMenuItem::new("Manage profiles…")
+                        .icon(IconName::Settings)
+                        .on_click(move |_, window, cx| {
+                            let _ =
+                                this.update(cx, |this, cx| this.set_tab(Tab::Profiles, window, cx));
+                        }),
+                )
+            });
+
+        Some(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .min_w_0()
+                .child(pill)
+                .when(dirty, |el| {
+                    el.child(
+                        Button::new("profile-save-active")
+                            .icon(IconName::Save)
+                            .label("Save")
+                            .small()
+                            .primary()
+                            .tooltip("Save the current settings over this profile")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_active_profile(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("profile-revert-active")
+                            .icon(IconName::Undo2)
+                            .label("Revert")
+                            .small()
+                            .outline()
+                            .tooltip("Put the keyboard back to this profile")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.revert_active_profile(window, cx)
+                            })),
+                    )
+                }),
+        )
     }
 }

@@ -11,7 +11,7 @@ A fast, native desktop configurator for QMK keyboards that speak the VIA protoco
 - **Macros**: write macros as text, or record them from the keyboard, with optional delays.
 - **Performance**: USB polling rate, debounce, NKRO and Snap Click on boards running Keychron's QMK firmware.
 - **Key tester**: see each key light up as you press it, with a running history, to check every switch works.
-- **Profiles**: save a whole keymap under a name and switch between profiles.
+- **Profiles**: save your whole setup under a name, and switch profiles from the title bar in one click. When you change something, Save and Revert buttons appear next to the profile.
 - **Automatic definitions**: KeyLab downloads the VIA definition for your board and caches it, so most keyboards work without loading a JSON file.
 
 ## Install

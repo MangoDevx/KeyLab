@@ -228,6 +228,8 @@ pub struct KeyLab {
     /// Name of the profile whose delete button was clicked once.
     pub confirm_delete: Option<String>,
     pub applying_profile: bool,
+    /// Name of the profile picked in the title bar switcher.
+    pub active_profile: Option<String>,
 
     // Macros
     pub macro_index: usize,
@@ -346,6 +348,7 @@ impl KeyLab {
             profile_name,
             confirm_delete: None,
             applying_profile: false,
+            active_profile: None,
             macro_index: 0,
             macro_editor,
             macro_dirty: false,
@@ -469,6 +472,7 @@ impl KeyLab {
         self.tester_seen = vec![false; cells];
         self.conn = Some(conn);
         self.refresh_profiles();
+        self.pick_active_profile();
         self.rebuild_lighting(cx);
         self.macro_needs_load = true;
         self.macros_unsaved = false;
@@ -481,6 +485,7 @@ impl KeyLab {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.profiles.clear();
+        self.active_profile = None;
         self.confirm_delete = None;
         self.pending = None;
         self.recorder = None;
@@ -652,21 +657,25 @@ impl KeyLab {
             );
         }
 
+        let switcher = self.render_profile_switcher(cx);
+
+        // Equal-width sides keep the device pill centred; the profile switcher sits on its right.
         h_flex()
             .h(px(64.))
             .flex_shrink_0()
             .px_5()
             .gap_4()
             .items_center()
-            .justify_between()
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.title_bar_border)
             .child(
                 h_flex()
+                    .flex_1()
+                    .flex_basis(px(0.))
+                    .min_w_0()
                     .gap_3()
                     .items_center()
-                    .min_w(px(260.))
                     .child(img("icons/keylab-logo.png").size(px(40.)).flex_shrink_0())
                     .child(
                         v_flex()
@@ -685,9 +694,15 @@ impl KeyLab {
                             ),
                     ),
             )
-            .child(device)
-            // Balances the identity block so the device pill stays centred.
-            .child(div().min_w(px(260.)))
+            .child(device.flex_shrink_0())
+            .child(
+                h_flex()
+                    .flex_1()
+                    .flex_basis(px(0.))
+                    .min_w_0()
+                    .items_center()
+                    .children(switcher),
+            )
     }
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
