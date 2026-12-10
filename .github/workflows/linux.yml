@@ -26,13 +26,13 @@ jobs:
     runs-on: ubuntu-22.04 # Oldest supported glibc, so the binary runs on more distros.
     steps:
       - name: Check out the release source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
 
       # Packaging files come from the workflow's own commit, so older tags can be rebuilt.
       - name: Check out packaging files
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: ci
           sparse-checkout: packaging
@@ -60,7 +60,7 @@ jobs:
       - name: Install a virtual display and software GPU
         run: |
           sudo apt-get install -y --no-install-recommends \
-            xvfb xauth imagemagick mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri
+            xvfb xauth xdotool imagemagick mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri
 
       - name: Run KeyLab
         run: |
@@ -73,7 +73,14 @@ jobs:
               cat run.log
               exit 1
             fi
-            import -window root screenshot.png
+            win=$(xdotool search --onlyvisible --name "^KeyLab$" | head -1 || true)
+            if [ -z "$win" ]; then
+              echo "::error::KeyLab is running but never showed its window"
+              cat run.log
+              exit 1
+            fi
+            xdotool getwindowgeometry "$win"
+            import -window "$win" screenshot.png
             awk "{print \$6}" "/proc/$pid/maps" | grep "\.so" | sort -u > loaded-libs.txt
             kill "$pid"
           '
@@ -95,7 +102,7 @@ jobs:
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-build
           path: |
@@ -114,11 +121,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: packaging
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: linux-build
 
