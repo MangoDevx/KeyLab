@@ -16,6 +16,11 @@ use super::{HISTORY_LIMIT, KeyEdit, KeyLab, Selection, Tab, style};
 use crate::via::keycodes;
 
 /// Width of one keycode tile in the picker.
+/// `KC_TRNS`: falls through to the next active layer down.
+const KC_TRNS: u16 = 0x0001;
+/// `MO(0)` to `MO(31)`: layer on while held.
+const MO_RANGE: std::ops::RangeInclusive<u16> = 0x5220..=0x523F;
+
 const TILE_W: f32 = 92.0;
 
 impl KeyLab {
@@ -309,45 +314,143 @@ impl KeyLab {
         }
     }
 
-    /// Display name for a layer. Keychron boards use Mac / Win base + Fn layers.
-    pub fn layer_name(&self, layer: u8) -> Option<&'static str> {
-        let conn = self.conn.as_ref()?;
-        if conn.keychron.is_none() || conn.layer_count != 4 {
-            return None;
+    /// Records the keyboard's base layer. The first reading after connecting also opens
+    /// that layer, so the editor starts on the layer you type on.
+    pub fn set_default_layer(&mut self, layer: u8, cx: &mut Context<Self>) {
+        let count = self.conn.as_ref().map_or(0, |c| c.layer_count);
+        if layer >= count {
+            return;
         }
-        Some(match layer {
-            0 => "Mac",
-            1 => "Mac Fn",
-            2 => "Win",
-            _ => "Win Fn",
-        })
+        if self.follow_default_layer {
+            self.follow_default_layer = false;
+            if self.layer != layer {
+                self.layer = layer;
+                self.selection = None;
+                cx.notify();
+            }
+        }
+        if self.default_layer != Some(layer) {
+            self.default_layer = Some(layer);
+            cx.notify();
+        }
     }
 
-    /// "ACTIVE LAYER" segmented control shown above the keyboard.
+    /// The layer the keyboard is typing on right now: its base layer, or the layer a held
+    /// `MO()` key (such as Fn) turns on.
+    pub fn live_layer(&self) -> Option<u8> {
+        let conn = self.conn.as_ref()?;
+        let base = match (self.default_layer, &conn.keychron) {
+            (Some(layer), _) => layer,
+            // Other boards almost always type on layer 0.
+            (None, None) => 0,
+            // Keychron board whose base layer isn't known (yet).
+            (None, Some(_)) => return None,
+        };
+        let count = conn.layer_count.min(32);
+        let cols = conn.def.matrix.cols as usize;
+        let mut on = 1u32 << base;
+        // Held MO() keys can turn on layers that hold more MO() keys, so repeat until stable.
+        for _ in 0..count {
+            let mut next = on;
+            for (i, _) in self.tester_pressed.iter().enumerate().filter(|(_, p)| **p) {
+                let (row, col) = ((i / cols) as u8, (i % cols) as u8);
+                let code = (0..count)
+                    .rev()
+                    .filter(|l| on & (1 << l) != 0)
+                    .map(|l| conn.keycode(l, row, col))
+                    .find(|&c| c != KC_TRNS);
+                if let Some(code) = code
+                    && MO_RANGE.contains(&code)
+                    && ((code & 0x1F) as u8) < count
+                {
+                    next |= 1 << (code & 0x1F);
+                }
+            }
+            if next == on {
+                break;
+            }
+            on = next;
+        }
+        Some((31 - on.leading_zeros()) as u8)
+    }
+
+    /// Mac / Win pairs of (normal, function) layers on 4-layer Keychron boards.
+    fn layer_groups(&self) -> Option<[(&'static str, u8); 2]> {
+        let conn = self.conn.as_ref()?;
+        (conn.keychron.is_some() && conn.layer_count == 4).then_some([("Mac", 0), ("Win", 2)])
+    }
+
+    fn show_layer(&mut self, layer: u8, cx: &mut Context<Self>) {
+        self.follow_default_layer = false;
+        if self.layer != layer {
+            self.layer = layer;
+            cx.notify();
+        }
+    }
+
+    /// Layer picker shown above the keyboard. The highlighted segment is the layer being
+    /// edited; an ACTIVE tag marks the layer the keyboard is typing on.
     pub fn render_layer_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let layer_count = self.conn.as_ref().map(|c| c.layer_count).unwrap_or(0);
+        let live = self.live_layer();
         let theme = cx.theme().clone();
-        let mut bar = style::segmented(cx).items_center().child(
+        let caption = |text: &'static str| {
             div()
                 .px_2()
                 .text_xs()
                 .font_semibold()
                 .text_color(theme.muted_foreground)
-                .child("ACTIVE LAYER"),
-        );
+                .child(text)
+        };
+
+        if let Some(groups) = self.layer_groups() {
+            let (group_base, fn_offset) = (self.layer & !1, self.layer & 1);
+            let mut os = style::segmented(cx).items_center().child(caption("LAYER"));
+            for (name, base) in groups {
+                let selected = group_base == base;
+                let is_live = live.is_some_and(|l| l & !1 == base);
+                let mut seg = style::segment(("layer-group", base as usize), name, selected, cx)
+                    .flex()
+                    .items_center()
+                    .when(is_live, |el| el.child(live_tag(selected, cx)));
+                if !selected {
+                    seg = seg.on_click(
+                        cx.listener(move |this, _, _, cx| this.show_layer(base + fn_offset, cx)),
+                    );
+                }
+                os = os.child(seg);
+            }
+            let mut kind = style::segmented(cx).items_center();
+            for (offset, name) in [(0u8, "Normal"), (1, "Function")] {
+                let layer = group_base + offset;
+                let selected = fn_offset == offset;
+                let mut seg = style::segment(("layer-kind", offset as usize), name, selected, cx)
+                    .flex()
+                    .items_center()
+                    .when(live == Some(layer), |el| el.child(live_tag(selected, cx)));
+                if !selected {
+                    seg =
+                        seg.on_click(cx.listener(move |this, _, _, cx| this.show_layer(layer, cx)));
+                }
+                kind = kind.child(seg);
+            }
+            return h_flex()
+                .gap_3()
+                .items_center()
+                .child(os)
+                .child(kind)
+                .into_any_element();
+        }
+
+        let mut bar = style::segmented(cx).items_center().child(caption("LAYER"));
         for l in 0..layer_count {
-            let active = self.layer == l;
-            let name = self.layer_name(l);
-            let mut seg = style::segment(("layer", l as usize), format!("Layer {l}"), active, cx)
-                .when_some(name, |el, n| {
-                    el.child(div().ml_1().opacity(0.65).child(format!("({n})")))
-                })
-                .flex();
-            if !active {
-                seg = seg.on_click(cx.listener(move |this, _, _, cx| {
-                    this.layer = l;
-                    cx.notify();
-                }));
+            let selected = self.layer == l;
+            let mut seg = style::segment(("layer", l as usize), format!("Layer {l}"), selected, cx)
+                .flex()
+                .items_center()
+                .when(live == Some(l), |el| el.child(live_tag(selected, cx)));
+            if !selected {
+                seg = seg.on_click(cx.listener(move |this, _, _, cx| this.show_layer(l, cx)));
             }
             bar = bar.child(seg);
         }
@@ -679,4 +782,34 @@ impl KeyLab {
         )
         .into_any_element()
     }
+}
+
+/// Small "ACTIVE" tag for the layer the keyboard is typing on.
+fn live_tag(on_selected: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (fg, bg) = if on_selected {
+        (
+            theme.primary_foreground,
+            theme.primary_foreground.opacity(0.18),
+        )
+    } else {
+        (theme.success, theme.success.opacity(0.14))
+    };
+    h_flex()
+        .ml_2()
+        .gap_1()
+        .items_center()
+        .px_1p5()
+        .rounded_sm()
+        .bg(bg)
+        .text_color(fg)
+        .text_xs()
+        .font_semibold()
+        .child(
+            div()
+                .size(px(6.))
+                .rounded_full()
+                .bg(if on_selected { fg } else { theme.success }),
+        )
+        .child("ACTIVE")
 }

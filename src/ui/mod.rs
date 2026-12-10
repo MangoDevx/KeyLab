@@ -213,7 +213,12 @@ pub struct KeyLab {
     pub status: SharedString,
 
     // Keymap editor
+    /// The layer being viewed and edited.
     pub layer: u8,
+    /// The keyboard's base layer, read live from Keychron firmware.
+    pub default_layer: Option<u8>,
+    /// Jump to the keyboard's base layer once it is first read after connecting.
+    pub follow_default_layer: bool,
     pub selection: Option<Selection>,
     pub picker_tab: usize,
     pub any_input: Entity<InputState>,
@@ -338,6 +343,8 @@ impl KeyLab {
             tab: Tab::Keymap,
             status: "Plug in a QMK/VIA keyboard to get started".into(),
             layer: 0,
+            default_layer: None,
+            follow_default_layer: false,
             selection: None,
             picker_tab: 0,
             any_input,
@@ -463,6 +470,8 @@ impl KeyLab {
         )
         .into();
         self.layer = 0;
+        self.default_layer = None;
+        self.follow_default_layer = true;
         self.selection = None;
         self.macro_index = 0;
         self.macro_dirty = false;
@@ -482,6 +491,7 @@ impl KeyLab {
 
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         self.conn = None;
+        self.default_layer = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.profiles.clear();

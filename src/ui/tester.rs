@@ -11,9 +11,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{KeyLab, style};
-use crate::via::{device, keycodes};
+use crate::via::{device, keychron, keycodes};
 
 const POLL: Duration = Duration::from_millis(20);
+/// Read the base layer every this many matrix polls (every 200 ms).
+const DEFAULT_LAYER_EVERY: u32 = 10;
 const HISTORY: usize = 24;
 
 impl KeyLab {
@@ -21,13 +23,28 @@ impl KeyLab {
         let Some(conn) = &self.conn else { return };
         let device = conn.device.clone();
         let (rows, cols) = (conn.def.matrix.rows, conn.def.matrix.cols);
+        // Keychron firmware reports which base layer the Mac / Win switch selects.
+        let mut poll_default = conn.keychron.is_some();
         self.tester_task = Some(cx.spawn(async move |this, cx| {
+            let mut tick = 0u32;
             loop {
+                let ask_default = poll_default && tick.is_multiple_of(DEFAULT_LAYER_EVERY);
+                tick = tick.wrapping_add(1);
                 let result = device
-                    .run(move |api| device::read_matrix_state(api, rows, cols))
+                    .run(move |api| {
+                        let pressed = device::read_matrix_state(api, rows, cols)?;
+                        let default = ask_default.then(|| keychron::default_layer(api));
+                        anyhow::Ok((pressed, default))
+                    })
                     .await;
                 let keep = this.update(cx, |this, cx| match result {
-                    Ok(Ok(pressed)) => {
+                    Ok(Ok((pressed, default))) => {
+                        match default {
+                            Some(Ok(layer)) => this.set_default_layer(layer, cx),
+                            // Older firmware without the command: stop asking.
+                            Some(Err(_)) => poll_default = false,
+                            None => {}
+                        }
                         if pressed != this.tester_pressed {
                             if this.tab == super::Tab::Tester {
                                 for (i, (&now, seen)) in

@@ -6,7 +6,7 @@ A fast, native desktop configurator for QMK keyboards that speak the VIA protoco
 
 ## Features
 
-- **Keymap**: remap any key or rotary knob on any layer, with undo/redo and a searchable keycode picker. You can also type keycodes such as `MO(1)` or `LT(2,KC_SPC)`.
+- **Keymap**: remap any key or rotary knob on any layer, with undo/redo, a live ACTIVE tag on the layer the keyboard is typing on, and a searchable keycode picker. You can also type keycodes such as `MO(1)` or `LT(2,KC_SPC)`.
 - **Lighting**: RGB effects, speed and brightness, a color wheel, and per-key RGB painting on supported Keychron boards.
 - **Macros**: write macros as text, or record them from the keyboard, with optional delays.
 - **Performance**: USB polling rate, debounce, NKRO and Snap Click on boards running Keychron's QMK firmware.

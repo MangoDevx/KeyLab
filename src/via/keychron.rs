@@ -11,6 +11,7 @@ use qmk_via_api::KeyboardApi;
 const GET_PROTOCOL_VERSION: u8 = 0xA0;
 const GET_FIRMWARE_VERSION: u8 = 0xA1;
 const GET_SUPPORT_FEATURE: u8 = 0xA2;
+const GET_DEFAULT_LAYER: u8 = 0xA3;
 const MISC: u8 = 0xA7;
 const RGB: u8 = 0xA8;
 
@@ -204,6 +205,11 @@ fn read_per_key(api: &KeyboardApi, rows: u8, cols: u8) -> Result<PerKeyRgb> {
         led_of,
         colors,
     })
+}
+
+/// The base layer the keyboard types on, which the Mac / Win switch picks.
+pub fn default_layer(api: &KeyboardApi) -> Result<u8> {
+    Ok(raw(api, &[GET_DEFAULT_LAYER])?[1])
 }
 
 pub fn set_per_key_colors(api: &KeyboardApi, leds: &[(u8, [u8; 3])]) -> Result<()> {
